@@ -1664,7 +1664,6 @@ manage_keys_menu() {
                 [ -n "${BASH_REMATCH[4]}" ] && key_user="${BASH_REMATCH[4]}"
             fi
 
-            # 修正：带选项前缀的公钥也能正确显示密钥类型
             local key_type
             key_type=$(echo "$key" | awk '{
                 for(i=1;i<=NF;i++){
@@ -1679,137 +1678,178 @@ manage_keys_menu() {
         done
 
         echo -e "${CYAN}============================================================${RESET}"
-        echo -e " 输入 ${RED}[序号]${RESET} : 删除指定公钥"
-        echo -e " 输入 ${GREEN}[t序号]${RESET}: 修改该公钥的导入时间（历史存量校正）"
-        echo -e " 输入 ${GREEN}[u序号]${RESET}: 设置该公钥的使用者（自定义名称）"
-        echo -e " 输入 ${RED}[all]${RESET}  : 清空全部公钥"
-        echo -e " 输入 ${GREEN}[0]${RESET}    : 返回上级菜单"
+        echo -e " ${RED}[1]${RESET} 删除指定公钥"
+        echo -e " ${GREEN}[2]${RESET} 修改公钥的导入时间（历史存量校正）"
+        echo -e " ${GREEN}[3]${RESET} 设置公钥的使用者（自定义名称）"
+        echo -e " ${RED}[4]${RESET} 清空全部公钥"
+        echo -e " ${GREEN}[0]${RESET} 返回上级菜单"
         echo -e "${CYAN}============================================================${RESET}"
-        if ! read -rp "请输入操作指令: " key_action; then
+        if ! read -rp "请选择操作 [0-4]: " key_action; then
             echo; return
         fi
 
+        # 兼容旧输入方式：t序号 / u序号 / all / 直接序号删除
+        local legacy_idx=""
         if [[ "$key_action" =~ ^[uU]([0-9]+)$ ]]; then
-            local u_idx=$((BASH_REMATCH[1] - 1))
-            if [ "$u_idx" -lt 0 ] || [ "$u_idx" -ge "${#key_contents[@]}" ]; then
-                echo -e "${ERROR} 序号无效！"
-                sleep 1
-                continue
-            fi
-            local u_line_num="${key_lines[$u_idx]}"
-            local u_fp; u_fp=$(key_fingerprint_short "${key_contents[$u_idx]}")
-            echo -e "正在设置序号 [${BASH_REMATCH[1]}]（指纹 ${u_fp}）的使用者"
-            read -rp "输入使用者名称（自定义，如 MacBook/手机/助手；留空取消）: " new_user
-            [ -z "$new_user" ] && continue
-            new_user=$(printf '%s' "$new_user" | tr -d '|[]' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
-            # 清掉终端编码产生的坏字节，避免标签写坏后无法解析
-            if command -v iconv >/dev/null 2>&1; then
-                new_user=$(printf '%s' "$new_user" | iconv -f UTF-8 -t UTF-8 -c 2>/dev/null)
-            fi
-            [ -z "$new_user" ] && continue
-            # 保留原时间与来源，只换使用者；无标签则用文件修改时间补标
-            local u_time="" u_tag="手动校正"
-            if [[ "${key_contents[$u_idx]}" =~ \[([0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2})\|([^\]|]+)(\|[^\]]+)?\] ]]; then
-                u_time="${BASH_REMATCH[1]}"
-                u_tag="${BASH_REMATCH[2]}"
-            else
-                u_time=$(stat -c %y "$auth_file" 2>/dev/null | cut -d. -f1)
-                [ -z "$u_time" ] && u_time=$(date "+%Y-%m-%d %H:%M:%S")
-                u_tag="历史存量"
-            fi
-            local u_stripped
-            u_stripped=$(printf '%s' "${key_contents[$u_idx]}" | sed -E 's/[[:space:]]*\[[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\|[^]]+\][[:space:]]*$//')
-            cp "$auth_file" "${auth_file}.bak-$(date +%Y%m%d%H%M%S)"
-            replace_auth_line "$u_line_num" "${u_stripped} [${u_time}|${u_tag}|${new_user}]" "$auth_file"
-            if grep -qF "[${u_time}|${u_tag}|${new_user}]" "$auth_file"; then
-                echo -e "${INFO} ${GREEN}使用者已设置为「${new_user}」！${RESET}"
-            else
-                echo -e "${ERROR} 写入失败，文件未更新，请检查 authorized_keys 权限。"
-            fi
-            sleep 1
-            continue
+            key_action=3; legacy_idx="${BASH_REMATCH[1]}"
         elif [[ "$key_action" =~ ^[tT]([0-9]+)$ ]]; then
-            local t_idx=$((BASH_REMATCH[1] - 1))
-            if [ "$t_idx" -lt 0 ] || [ "$t_idx" -ge "${#key_contents[@]}" ]; then
-                echo -e "${ERROR} 序号无效！"
-                sleep 1
-                continue
-            fi
-            local t_line_num="${key_lines[$t_idx]}"
-            local t_fp; t_fp=$(key_fingerprint_short "${key_contents[$t_idx]}")
-            echo -e "正在校正序号 [${BASH_REMATCH[1]}]（指纹 ${t_fp}）的导入时间"
-            read -rp "输入导入时间（格式 YYYY-MM-DD 或 YYYY-MM-DD HH:MM:SS，留空取消）: " new_time
-            [ -z "$new_time" ] && continue
-            if [[ "$new_time" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
-                new_time="${new_time} 00:00:00"
-            fi
-            if [[ ! "$new_time" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2}$ ]]; then
-                echo -e "${ERROR} 时间格式不对，已取消。"
-                sleep 1
-                continue
-            fi
-            # 保留原来源与使用者标签，只换时间；无标签则标为手动校正
-            local old_tag="手动校正"
-            local old_user=""
-            if [[ "${key_contents[$t_idx]}" =~ \[[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2}\|([^\]|]+)(\|([^\]]+))?\] ]]; then
-                old_tag="${BASH_REMATCH[1]}"
-                old_user="${BASH_REMATCH[3]}"
-            fi
-            [ -n "$old_user" ] && old_tag="${old_tag}|${old_user}"
-            local stripped
-            stripped=$(printf '%s' "${key_contents[$t_idx]}" | sed -E 's/[[:space:]]*\[[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\|[^]]+\][[:space:]]*$//')
-            cp "$auth_file" "${auth_file}.bak-$(date +%Y%m%d%H%M%S)"
-            replace_auth_line "$t_line_num" "${stripped} [${new_time}|${old_tag}]" "$auth_file"
-            if grep -qF "[${new_time}|${old_tag}]" "$auth_file"; then
-                echo -e "${INFO} ${GREEN}导入时间已校正为 ${new_time}！${RESET}"
-            else
-                echo -e "${ERROR} 写入失败，文件未更新，请检查 authorized_keys 权限。"
-            fi
-            sleep 1
-            continue
-        elif [ "$key_action" == "0" ]; then
-            return
+            key_action=2; legacy_idx="${BASH_REMATCH[1]}"
         elif [ "$key_action" == "all" ]; then
-            # 危险检查：密码登录已禁用时清空全部公钥会锁死（大小写不敏感）
+            key_action=4
+        elif [[ "$key_action" =~ ^[0-9]+$ ]] && [ "$key_action" -ge 5 ] && [ "$key_action" -le "${#key_contents[@]}" ]; then
+            legacy_idx="$key_action"; key_action=1
+        fi
+
+        case "$key_action" in
+        0)
+            return
+            ;;
+        1|2|3)
+            # 第二步：选择公钥序号
+            local pick_idx=""
+            if [ -n "$legacy_idx" ]; then
+                pick_idx="$legacy_idx"
+            else
+                case "$key_action" in
+                    1) read -rp "请输入要删除的公钥序号（1-${#key_contents[@]}，0 取消）: " pick_idx ;;
+                    2) read -rp "请输入要修改时间的公钥序号（1-${#key_contents[@]}，0 取消）: " pick_idx ;;
+                    3) read -rp "请输入要设置使用者的公钥序号（1-${#key_contents[@]}，0 取消）: " pick_idx ;;
+                esac
+            fi
+            if [[ ! "$pick_idx" =~ ^[0-9]+$ ]] || [ "$pick_idx" -lt 1 ] || [ "$pick_idx" -gt "${#key_contents[@]}" ]; then
+                [ "$pick_idx" != "0" ] && echo -e "${ERROR} 序号无效！"
+                sleep 1
+                continue
+            fi
+            local p_idx=$((pick_idx - 1))
+            local p_line_num="${key_lines[$p_idx]}"
+            local p_fp; p_fp=$(key_fingerprint_short "${key_contents[$p_idx]}")
+            local p_time="历史存量/未标记" p_tag="未知/手动导入" p_user="未设置"
+            if [[ "${key_contents[$p_idx]}" =~ \[([0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2})\|([^\]|]+)(\|([^\]]+))?\] ]]; then
+                p_time="${BASH_REMATCH[1]}"; p_tag="${BASH_REMATCH[2]}"
+                [ -n "${BASH_REMATCH[4]}" ] && p_user="${BASH_REMATCH[4]}"
+            fi
+
+            if [ "$key_action" -eq 1 ]; then
+                # 删除：二次确认
+                echo -e "将要删除：序号 [${pick_idx}] 指纹 ${p_fp} 时间 ${p_time} 使用者 ${p_user} 来源 ${p_tag}"
+                local pwd_state2; pwd_state2=$(get_sshd_config_val "PasswordAuthentication" "yes")
+                if [[ "${pwd_state2,,}" == "no" ]] && [ "${#key_contents[@]}" -eq 1 ]; then
+                    echo -e "${RED}${BOLD}[危险] 密码登录已禁用，删除最后一个公钥后你将无法登录此 VPS！${RESET}"
+                fi
+                read -rp "确认删除这把公钥吗？(y/N): " confirm_del1
+                if [[ ! "$confirm_del1" =~ ^[Yy]$ ]]; then
+                    echo -e "${INFO} 已取消删除。"
+                    sleep 1
+                    continue
+                fi
+                read -rp "二次确认：再次输入序号 ${pick_idx} 执行删除（输错取消）: " confirm_del2
+                if [ "$confirm_del2" != "$pick_idx" ]; then
+                    echo -e "${INFO} 二次确认不匹配，已取消删除。"
+                    sleep 1
+                    continue
+                fi
+                cp "$auth_file" "${auth_file}.bak-$(date +%Y%m%d%H%M%S)"
+                sed -i "${p_line_num}d" "$auth_file"
+                chmod 600 "$auth_file"
+                echo -e "${INFO} ${GREEN}序号 [${pick_idx}] 的公钥已成功删除！${RESET}"
+                sleep 1
+                continue
+            elif [ "$key_action" -eq 2 ]; then
+                # 修改导入时间
+                echo -e "正在校正序号 [${pick_idx}]（指纹 ${p_fp}，当前时间 ${p_time}）的导入时间"
+                read -rp "输入导入时间（格式 YYYY-MM-DD 或 YYYY-MM-DD HH:MM:SS，留空取消）: " new_time
+                [ -z "$new_time" ] && continue
+                if [[ "$new_time" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+                    new_time="${new_time} 00:00:00"
+                fi
+                if [[ ! "$new_time" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2}$ ]]; then
+                    echo -e "${ERROR} 时间格式不对，已取消。"
+                    sleep 1
+                    continue
+                fi
+                local old_tag="手动校正"
+                local old_user=""
+                if [[ "${key_contents[$p_idx]}" =~ \[[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2}\|([^\]|]+)(\|([^\]]+))?\] ]]; then
+                    old_tag="${BASH_REMATCH[1]}"
+                    old_user="${BASH_REMATCH[3]}"
+                fi
+                [ -n "$old_user" ] && old_tag="${old_tag}|${old_user}"
+                local stripped
+                stripped=$(printf '%s' "${key_contents[$p_idx]}" | sed -E 's/[[:space:]]*\[[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\|[^]]+\][[:space:]]*$//')
+                cp "$auth_file" "${auth_file}.bak-$(date +%Y%m%d%H%M%S)"
+                replace_auth_line "$p_line_num" "${stripped} [${new_time}|${old_tag}]" "$auth_file"
+                if grep -qF "[${new_time}|${old_tag}]" "$auth_file"; then
+                    echo -e "${INFO} ${GREEN}导入时间已校正为 ${new_time}！${RESET}"
+                else
+                    echo -e "${ERROR} 写入失败，文件未更新，请检查 authorized_keys 权限。"
+                fi
+                sleep 1
+                continue
+            else
+                # 设置使用者
+                echo -e "正在设置序号 [${pick_idx}]（指纹 ${p_fp}，当前使用者 ${p_user}）的使用者"
+                read -rp "输入使用者名称（自定义，如 MacBook/手机/助手；留空取消）: " new_user
+                [ -z "$new_user" ] && continue
+                new_user=$(printf '%s' "$new_user" | tr -d '|[]' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+                if command -v iconv >/dev/null 2>&1; then
+                    new_user=$(printf '%s' "$new_user" | iconv -f UTF-8 -t UTF-8 -c 2>/dev/null)
+                fi
+                [ -z "$new_user" ] && continue
+                local u_time="" u_tag="手动校正"
+                if [[ "${key_contents[$p_idx]}" =~ \[([0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2})\|([^\]|]+)(\|[^\]]+)?\] ]]; then
+                    u_time="${BASH_REMATCH[1]}"
+                    u_tag="${BASH_REMATCH[2]}"
+                else
+                    u_time=$(stat -c %y "$auth_file" 2>/dev/null | cut -d. -f1)
+                    [ -z "$u_time" ] && u_time=$(date "+%Y-%m-%d %H:%M:%S")
+                    u_tag="历史存量"
+                fi
+                local u_stripped
+                u_stripped=$(printf '%s' "${key_contents[$p_idx]}" | sed -E 's/[[:space:]]*\[[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\|[^]]+\][[:space:]]*$//')
+                cp "$auth_file" "${auth_file}.bak-$(date +%Y%m%d%H%M%S)"
+                replace_auth_line "$p_line_num" "${u_stripped} [${u_time}|${u_tag}|${new_user}]" "$auth_file"
+                if grep -qF "[${u_time}|${u_tag}|${new_user}]" "$auth_file"; then
+                    echo -e "${INFO} ${GREEN}使用者已设置为「${new_user}」！${RESET}"
+                else
+                    echo -e "${ERROR} 写入失败，文件未更新，请检查 authorized_keys 权限。"
+                fi
+                sleep 1
+                continue
+            fi
+            ;;
+        4)
+            # 清空全部：二次确认
+            echo -e "${RED}${BOLD}将要清空全部 ${#key_contents[@]} 把公钥，此操作不可恢复（会留备份文件）！${RESET}"
             local pwd_state; pwd_state=$(get_sshd_config_val "PasswordAuthentication" "yes")
             if [[ "${pwd_state,,}" == "no" ]]; then
                 echo -e "${RED}${BOLD}[危险] 密码登录已禁用，清空全部公钥后你将无法登录此 VPS！${RESET}"
-                read -rp "确认仍然要清空吗？(y/N): " risky_all
-                [[ ! "$risky_all" =~ ^[Yy]$ ]] && continue
             fi
-            read -rp "确认要清空所有公钥吗？(y/N): " confirm_all
-            if [[ "$confirm_all" =~ ^[Yy]$ ]]; then
-                > "$auth_file"
-                echo -e "${INFO} 已清空所有公钥！"
+            read -rp "确认要清空所有公钥吗？(y/N): " confirm_all1
+            if [[ ! "$confirm_all1" =~ ^[Yy]$ ]]; then
+                echo -e "${INFO} 已取消清空。"
                 sleep 1
                 continue
             fi
-        elif [[ "$key_action" =~ ^[0-9]+$ ]] && [ "$key_action" -ge 1 ] && [ "$key_action" -le "${#key_contents[@]}" ]; then
-            local target_idx=$((key_action - 1))
-            local target_line_num="${key_lines[$target_idx]}"
-
-            # 危险检查：密码登录已禁用 + 只剩最后一个公钥时删除会锁死（大小写不敏感）
-            local pwd_state2; pwd_state2=$(get_sshd_config_val "PasswordAuthentication" "yes")
-            if [[ "${pwd_state2,,}" == "no" ]] && [ "${#key_contents[@]}" -eq 1 ]; then
-                echo -e "${RED}${BOLD}[危险] 密码登录已禁用，删除最后一个公钥后你将无法登录此 VPS！${RESET}"
-                read -rp "确认仍然要删除吗？(y/N): " risky_del
-                [[ ! "$risky_del" =~ ^[Yy]$ ]] && continue
-            fi
-
-            local del_fp; del_fp=$(key_fingerprint_short "${key_contents[$target_idx]}")
-            read -rp "确认删除序号 [${key_action}]（指纹 ${del_fp}）的公钥吗？(y/N): " confirm_del
-            if [[ "$confirm_del" =~ ^[Yy]$ ]]; then
-                sed -i "${target_line_num}d" "$auth_file"
-                chmod 600 "$auth_file"
-                echo -e "${INFO} ${GREEN}序号 [${key_action}] 的公钥已成功删除！${RESET}"
+            read -rp "二次确认：输入 yes 执行清空（输错取消）: " confirm_all2
+            if [ "$confirm_all2" != "yes" ]; then
+                echo -e "${INFO} 二次确认不匹配，已取消清空。"
                 sleep 1
                 continue
             fi
-        else
+            cp "$auth_file" "${auth_file}.bak-$(date +%Y%m%d%H%M%S)"
+            > "$auth_file"
+            chmod 600 "$auth_file"
+            echo -e "${INFO} 已清空所有公钥！（备份在 ${auth_file}.bak-*）"
+            sleep 1
+            continue
+            ;;
+        *)
             echo -e "${ERROR} 输入无效，请重新输入！"
             sleep 1
             continue
-        fi
+            ;;
+        esac
     done
 }
 
