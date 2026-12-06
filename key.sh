@@ -1546,8 +1546,23 @@ backfill_legacy_key_tags() {
             printf '%s\n' "$line" >> "$tmp_file"
             continue
         fi
-        if [[ "$line" =~ \[[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2}\|[^\]]+\] ]]; then
-            printf '%s\n' "$line" >> "$tmp_file"
+        # 用字节级匹配判断是否已有标签：标签里可能有终端编码弄坏的字节，
+        # bash 正则在多字节 locale 下会匹配失败，导致误判无标签而重复补标
+        if printf '%s' "$line" | LC_ALL=C grep -qaE '\[[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\|'; then
+            # 已有标签：若一行里出现多个标签，只保留第一个（最早的时间），清掉后续重复标签
+            local deduped
+            deduped=$(printf '%s' "$line" | LC_ALL=C awk '{
+                n = split($0, parts, /\[[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\|[^]]*\]/, seps)
+                if (n <= 2) { print $0; exit }
+                out = parts[1] seps[1]
+                print out
+            }')
+            if [ "$deduped" != "$line" ]; then
+                printf '%s\n' "$deduped" >> "$tmp_file"
+                changed=1
+            else
+                printf '%s\n' "$line" >> "$tmp_file"
+            fi
             continue
         fi
         # 无标签的历史公钥：补上 [文件修改时间|历史存量]
@@ -1669,6 +1684,10 @@ manage_keys_menu() {
             read -rp "输入使用者名称（自定义，如 MacBook/手机/助手；留空取消）: " new_user
             [ -z "$new_user" ] && continue
             new_user=$(printf '%s' "$new_user" | tr -d '|[]' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+            # 清掉终端编码产生的坏字节，避免标签写坏后无法解析
+            if command -v iconv >/dev/null 2>&1; then
+                new_user=$(printf '%s' "$new_user" | iconv -f UTF-8 -t UTF-8 -c 2>/dev/null)
+            fi
             [ -z "$new_user" ] && continue
             # 保留原时间与来源，只换使用者；无标签则用文件修改时间补标
             local u_time="" u_tag="手动校正"
