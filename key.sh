@@ -1523,9 +1523,60 @@ install_key_menu() {
 }
 
 # ============ 已存公钥管理 ============
+# 历史存量公钥补标：给没有 [时间|来源] 标签的公钥行补上标签，
+# 时间取 authorized_keys 文件的最后修改时间（该公钥的导入时间不晚于此），来源标为历史存量。
+# 只改注释字段，不影响密钥本身；改动前先备份。
+backfill_legacy_key_tags() {
+    local auth_file="${HOME}/.ssh/authorized_keys"
+    [ -f "$auth_file" ] || return 0
+    grep -qE '(^|[[:space:]])(ssh-|ecdsa-|sk-)' "$auth_file" 2>/dev/null || return 0
+
+    local file_ts
+    file_ts=$(stat -c %y "$auth_file" 2>/dev/null | cut -d. -f1)
+    [ -z "$file_ts" ] && file_ts=$(date -r "$auth_file" "+%Y-%m-%d %H:%M:%S" 2>/dev/null)
+    [ -z "$file_ts" ] && file_ts=$(date "+%Y-%m-%d %H:%M:%S")
+
+    local tmp_file="${auth_file}.backfill.tmp"
+    local changed=0
+    : > "$tmp_file"
+    while IFS= read -r line || [ -n "$line" ]; do
+        if [[ -z "$line" || "$line" =~ ^[[:space:]]*# ]]; then
+            printf '%s\n' "$line" >> "$tmp_file"
+            continue
+        fi
+        if [[ "$line" =~ \[[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2}\|[^\]]+\] ]]; then
+            printf '%s\n' "$line" >> "$tmp_file"
+            continue
+        fi
+        # 无标签的历史公钥：补上 [文件修改时间|历史存量]
+        printf '%s [%s|历史存量]\n' "${line% }" "$file_ts" >> "$tmp_file"
+        changed=1
+    done < "$auth_file"
+
+    if [ "$changed" -eq 1 ]; then
+        cp "$auth_file" "${auth_file}.bak-$(date +%Y%m%d%H%M%S)"
+        cat "$tmp_file" > "$auth_file"
+        chmod 600 "$auth_file"
+    fi
+    rm -f "$tmp_file"
+}
+
+# 计算公钥指纹短码（SHA256 前 12 位），用于区分同类型公钥
+key_fingerprint_short() {
+    local key_line="$1"
+    local fp
+    fp=$(printf '%s\n' "$key_line" | ssh-keygen -lf /dev/stdin 2>/dev/null | awk '{print $2}')
+    if [ -n "$fp" ]; then
+        echo "${fp#SHA256:}" | cut -c1-12
+    else
+        echo "未知"
+    fi
+}
+
 manage_keys_menu() {
     init_ssh_dir
     local auth_file="${HOME}/.ssh/authorized_keys"
+    backfill_legacy_key_tags
 
     while true; do
         clear
@@ -1555,7 +1606,7 @@ manage_keys_menu() {
             return
         fi
 
-        printf " %-4s | %-19s | %-8s | %-16s\n" "序号" "      添加时间" "公钥类型" "    备注来源"
+        printf " %-4s | %-19s | %-8s | %-13s | %-16s\n" "序号" "      导入时间" "公钥类型" "指纹(短)" "    备注来源"
         echo -e "${CYAN}------------------------------------------------------------${RESET}"
 
         local idx=1
@@ -1577,7 +1628,8 @@ manage_keys_menu() {
                 print "未知"
             }')
 
-            printf " ${GREEN}[%2d]${RESET} | ${YELLOW}%19s${RESET} | ${CYAN}%-8s${RESET} | ${PURPLE}%-16s${RESET}\n" "$idx" "$add_time" "$key_type" "$key_tag"
+            local fp_short; fp_short=$(key_fingerprint_short "$key")
+            printf " ${GREEN}[%2d]${RESET} | ${YELLOW}%19s${RESET} | ${CYAN}%-8s${RESET} | ${CYAN}%-13s${RESET} | ${PURPLE}%-16s${RESET}\n" "$idx" "$add_time" "$key_type" "$fp_short" "$key_tag"
             ((idx++))
         done
 
@@ -1619,7 +1671,8 @@ manage_keys_menu() {
                 [[ ! "$risky_del" =~ ^[Yy]$ ]] && continue
             fi
 
-            read -rp "确认删除序号 [${key_action}] 的公钥吗？(y/N): " confirm_del
+            local del_fp; del_fp=$(key_fingerprint_short "${key_contents[$target_idx]}")
+            read -rp "确认删除序号 [${key_action}]（指纹 ${del_fp}）的公钥吗？(y/N): " confirm_del
             if [[ "$confirm_del" =~ ^[Yy]$ ]]; then
                 sed -i "${target_line_num}d" "$auth_file"
                 chmod 600 "$auth_file"
