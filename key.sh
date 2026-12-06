@@ -1606,17 +1606,19 @@ manage_keys_menu() {
             return
         fi
 
-        printf " %-4s | %-19s | %-8s | %-13s | %-16s\n" "序号" "      导入时间" "公钥类型" "指纹(短)" "    备注来源"
+        printf " %-4s | %-19s | %-8s | %-13s | %-10s | %-16s\n" "序号" "      导入时间" "公钥类型" "指纹(短)" "使用者" "    备注来源"
         echo -e "${CYAN}------------------------------------------------------------${RESET}"
 
         local idx=1
         for key in "${key_contents[@]}"; do
             local add_time="历史存量/未标记"
             local key_tag="未知/手动导入"
+            local key_user="未设置"
 
-            if [[ "$key" =~ \[([0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2})\|([^\]]+)\] ]]; then
+            if [[ "$key" =~ \[([0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2})\|([^\]|]+)(\|([^\]]+))?\] ]]; then
                 add_time="${BASH_REMATCH[1]}"
                 key_tag="${BASH_REMATCH[2]}"
+                [ -n "${BASH_REMATCH[4]}" ] && key_user="${BASH_REMATCH[4]}"
             fi
 
             # 修正：带选项前缀的公钥也能正确显示密钥类型
@@ -1629,13 +1631,14 @@ manage_keys_menu() {
             }')
 
             local fp_short; fp_short=$(key_fingerprint_short "$key")
-            printf " ${GREEN}[%2d]${RESET} | ${YELLOW}%19s${RESET} | ${CYAN}%-8s${RESET} | ${CYAN}%-13s${RESET} | ${PURPLE}%-16s${RESET}\n" "$idx" "$add_time" "$key_type" "$fp_short" "$key_tag"
+            printf " ${GREEN}[%2d]${RESET} | ${YELLOW}%19s${RESET} | ${CYAN}%-8s${RESET} | ${CYAN}%-13s${RESET} | ${GREEN}%-10s${RESET} | ${PURPLE}%-16s${RESET}\n" "$idx" "$add_time" "$key_type" "$fp_short" "$key_user" "$key_tag"
             ((idx++))
         done
 
         echo -e "${CYAN}============================================================${RESET}"
         echo -e " 输入 ${RED}[序号]${RESET} : 删除指定公钥"
         echo -e " 输入 ${GREEN}[t序号]${RESET}: 修改该公钥的导入时间（历史存量校正）"
+        echo -e " 输入 ${GREEN}[u序号]${RESET}: 设置该公钥的使用者（自定义名称）"
         echo -e " 输入 ${RED}[all]${RESET}  : 清空全部公钥"
         echo -e " 输入 ${GREEN}[0]${RESET}    : 返回上级菜单"
         echo -e "${CYAN}============================================================${RESET}"
@@ -1643,7 +1646,39 @@ manage_keys_menu() {
             echo; return
         fi
 
-        if [[ "$key_action" =~ ^[tT]([0-9]+)$ ]]; then
+        if [[ "$key_action" =~ ^[uU]([0-9]+)$ ]]; then
+            local u_idx=$((BASH_REMATCH[1] - 1))
+            if [ "$u_idx" -lt 0 ] || [ "$u_idx" -ge "${#key_contents[@]}" ]; then
+                echo -e "${ERROR} 序号无效！"
+                sleep 1
+                continue
+            fi
+            local u_line_num="${key_lines[$u_idx]}"
+            local u_fp; u_fp=$(key_fingerprint_short "${key_contents[$u_idx]}")
+            echo -e "正在设置序号 [${BASH_REMATCH[1]}]（指纹 ${u_fp}）的使用者"
+            read -rp "输入使用者名称（自定义，如 MacBook/手机/助手；留空取消）: " new_user
+            [ -z "$new_user" ] && continue
+            new_user=$(printf '%s' "$new_user" | tr -d '|[]' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+            [ -z "$new_user" ] && continue
+            # 保留原时间与来源，只换使用者；无标签则用文件修改时间补标
+            local u_time="" u_tag="手动校正"
+            if [[ "${key_contents[$u_idx]}" =~ \[([0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2})\|([^\]|]+)(\|[^\]]+)?\] ]]; then
+                u_time="${BASH_REMATCH[1]}"
+                u_tag="${BASH_REMATCH[2]}"
+            else
+                u_time=$(stat -c %y "$auth_file" 2>/dev/null | cut -d. -f1)
+                [ -z "$u_time" ] && u_time=$(date "+%Y-%m-%d %H:%M:%S")
+                u_tag="历史存量"
+            fi
+            local u_stripped
+            u_stripped=$(printf '%s' "${key_contents[$u_idx]}" | sed -E 's/[[:space:]]*\[[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\|[^]]+\][[:space:]]*$//')
+            cp "$auth_file" "${auth_file}.bak-$(date +%Y%m%d%H%M%S)"
+            sed -i "${u_line_num}s|.*|${u_stripped} [${u_time}|${u_tag}|${new_user}]|" "$auth_file"
+            chmod 600 "$auth_file"
+            echo -e "${INFO} ${GREEN}使用者已设置为「${new_user}」！${RESET}"
+            sleep 1
+            continue
+        elif [[ "$key_action" =~ ^[tT]([0-9]+)$ ]]; then
             local t_idx=$((BASH_REMATCH[1] - 1))
             if [ "$t_idx" -lt 0 ] || [ "$t_idx" -ge "${#key_contents[@]}" ]; then
                 echo -e "${ERROR} 序号无效！"
@@ -1663,11 +1698,14 @@ manage_keys_menu() {
                 sleep 1
                 continue
             fi
-            # 保留原来源标签，只换时间；无标签则标为手动校正
+            # 保留原来源与使用者标签，只换时间；无标签则标为手动校正
             local old_tag="手动校正"
-            if [[ "${key_contents[$t_idx]}" =~ \[[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2}\|([^\]]+)\] ]]; then
+            local old_user=""
+            if [[ "${key_contents[$t_idx]}" =~ \[[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2}\|([^\]|]+)(\|([^\]]+))?\] ]]; then
                 old_tag="${BASH_REMATCH[1]}"
+                old_user="${BASH_REMATCH[3]}"
             fi
+            [ -n "$old_user" ] && old_tag="${old_tag}|${old_user}"
             local stripped
             stripped=$(printf '%s' "${key_contents[$t_idx]}" | sed -E 's/[[:space:]]*\[[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\|[^]]+\][[:space:]]*$//')
             cp "$auth_file" "${auth_file}.bak-$(date +%Y%m%d%H%M%S)"
