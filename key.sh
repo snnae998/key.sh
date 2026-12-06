@@ -1635,6 +1635,7 @@ manage_keys_menu() {
 
         echo -e "${CYAN}============================================================${RESET}"
         echo -e " 输入 ${RED}[序号]${RESET} : 删除指定公钥"
+        echo -e " 输入 ${GREEN}[t序号]${RESET}: 修改该公钥的导入时间（历史存量校正）"
         echo -e " 输入 ${RED}[all]${RESET}  : 清空全部公钥"
         echo -e " 输入 ${GREEN}[0]${RESET}    : 返回上级菜单"
         echo -e "${CYAN}============================================================${RESET}"
@@ -1642,7 +1643,40 @@ manage_keys_menu() {
             echo; return
         fi
 
-        if [ "$key_action" == "0" ]; then
+        if [[ "$key_action" =~ ^[tT]([0-9]+)$ ]]; then
+            local t_idx=$((BASH_REMATCH[1] - 1))
+            if [ "$t_idx" -lt 0 ] || [ "$t_idx" -ge "${#key_contents[@]}" ]; then
+                echo -e "${ERROR} 序号无效！"
+                sleep 1
+                continue
+            fi
+            local t_line_num="${key_lines[$t_idx]}"
+            local t_fp; t_fp=$(key_fingerprint_short "${key_contents[$t_idx]}")
+            echo -e "正在校正序号 [${BASH_REMATCH[1]}]（指纹 ${t_fp}）的导入时间"
+            read -rp "输入导入时间（格式 YYYY-MM-DD 或 YYYY-MM-DD HH:MM:SS，留空取消）: " new_time
+            [ -z "$new_time" ] && continue
+            if [[ "$new_time" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+                new_time="${new_time} 00:00:00"
+            fi
+            if [[ ! "$new_time" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2}$ ]]; then
+                echo -e "${ERROR} 时间格式不对，已取消。"
+                sleep 1
+                continue
+            fi
+            # 保留原来源标签，只换时间；无标签则标为手动校正
+            local old_tag="手动校正"
+            if [[ "${key_contents[$t_idx]}" =~ \[[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2}\|([^\]]+)\] ]]; then
+                old_tag="${BASH_REMATCH[1]}"
+            fi
+            local stripped
+            stripped=$(printf '%s' "${key_contents[$t_idx]}" | sed -E 's/[[:space:]]*\[[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\|[^]]+\][[:space:]]*$//')
+            cp "$auth_file" "${auth_file}.bak-$(date +%Y%m%d%H%M%S)"
+            sed -i "${t_line_num}s|.*|${stripped} [${new_time}|${old_tag}]|" "$auth_file"
+            chmod 600 "$auth_file"
+            echo -e "${INFO} ${GREEN}导入时间已校正为 ${new_time}！${RESET}"
+            sleep 1
+            continue
+        elif [ "$key_action" == "0" ]; then
             return
         elif [ "$key_action" == "all" ]; then
             # 危险检查：密码登录已禁用时清空全部公钥会锁死（大小写不敏感）
