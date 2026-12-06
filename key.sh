@@ -1684,7 +1684,11 @@ manage_keys_menu() {
             u_stripped=$(printf '%s' "${key_contents[$u_idx]}" | sed -E 's/[[:space:]]*\[[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\|[^]]+\][[:space:]]*$//')
             cp "$auth_file" "${auth_file}.bak-$(date +%Y%m%d%H%M%S)"
             replace_auth_line "$u_line_num" "${u_stripped} [${u_time}|${u_tag}|${new_user}]" "$auth_file"
-            echo -e "${INFO} ${GREEN}使用者已设置为「${new_user}」！${RESET}"
+            if grep -qF "[${u_time}|${u_tag}|${new_user}]" "$auth_file"; then
+                echo -e "${INFO} ${GREEN}使用者已设置为「${new_user}」！${RESET}"
+            else
+                echo -e "${ERROR} 写入失败，文件未更新，请检查 authorized_keys 权限。"
+            fi
             sleep 1
             continue
         elif [[ "$key_action" =~ ^[tT]([0-9]+)$ ]]; then
@@ -1719,7 +1723,11 @@ manage_keys_menu() {
             stripped=$(printf '%s' "${key_contents[$t_idx]}" | sed -E 's/[[:space:]]*\[[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\|[^]]+\][[:space:]]*$//')
             cp "$auth_file" "${auth_file}.bak-$(date +%Y%m%d%H%M%S)"
             replace_auth_line "$t_line_num" "${stripped} [${new_time}|${old_tag}]" "$auth_file"
-            echo -e "${INFO} ${GREEN}导入时间已校正为 ${new_time}！${RESET}"
+            if grep -qF "[${new_time}|${old_tag}]" "$auth_file"; then
+                echo -e "${INFO} ${GREEN}导入时间已校正为 ${new_time}！${RESET}"
+            else
+                echo -e "${ERROR} 写入失败，文件未更新，请检查 authorized_keys 权限。"
+            fi
             sleep 1
             continue
         elif [ "$key_action" == "0" ]; then
