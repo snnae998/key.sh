@@ -1561,6 +1561,14 @@ backfill_legacy_key_tags() {
     rm -f "$tmp_file"
 }
 
+# 按行号替换 authorized_keys 中的一行（标签含 | 字符，不能用 sed s|..|..|）
+replace_auth_line() {
+    local line_num="$1" new_line="$2" auth_file="$3"
+    local tmp_file="${auth_file}.replace.tmp"
+    N="$line_num" REPL="$new_line" awk 'BEGIN{n=ENVIRON["N"]+0; r=ENVIRON["REPL"]} NR==n{print r; next} {print}' "$auth_file" > "$tmp_file"         && cat "$tmp_file" > "$auth_file" && chmod 600 "$auth_file"
+    rm -f "$tmp_file"
+}
+
 # 计算公钥指纹短码（SHA256 前 12 位），用于区分同类型公钥
 key_fingerprint_short() {
     local key_line="$1"
@@ -1673,8 +1681,7 @@ manage_keys_menu() {
             local u_stripped
             u_stripped=$(printf '%s' "${key_contents[$u_idx]}" | sed -E 's/[[:space:]]*\[[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\|[^]]+\][[:space:]]*$//')
             cp "$auth_file" "${auth_file}.bak-$(date +%Y%m%d%H%M%S)"
-            sed -i "${u_line_num}s|.*|${u_stripped} [${u_time}|${u_tag}|${new_user}]|" "$auth_file"
-            chmod 600 "$auth_file"
+            replace_auth_line "$u_line_num" "${u_stripped} [${u_time}|${u_tag}|${new_user}]" "$auth_file"
             echo -e "${INFO} ${GREEN}使用者已设置为「${new_user}」！${RESET}"
             sleep 1
             continue
@@ -1709,8 +1716,7 @@ manage_keys_menu() {
             local stripped
             stripped=$(printf '%s' "${key_contents[$t_idx]}" | sed -E 's/[[:space:]]*\[[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\|[^]]+\][[:space:]]*$//')
             cp "$auth_file" "${auth_file}.bak-$(date +%Y%m%d%H%M%S)"
-            sed -i "${t_line_num}s|.*|${stripped} [${new_time}|${old_tag}]|" "$auth_file"
-            chmod 600 "$auth_file"
+            replace_auth_line "$t_line_num" "${stripped} [${new_time}|${old_tag}]" "$auth_file"
             echo -e "${INFO} ${GREEN}导入时间已校正为 ${new_time}！${RESET}"
             sleep 1
             continue
