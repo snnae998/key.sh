@@ -1550,13 +1550,23 @@ backfill_legacy_key_tags() {
         # bash 正则在多字节 locale 下会匹配失败，导致误判无标签而重复补标
         if printf '%s' "$line" | LC_ALL=C grep -qaE '\[[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\|'; then
             # 已有标签：若一行里出现多个标签，只保留第一个（最早的时间），清掉后续重复标签
+            # 用 POSIX awk 的 match() 实现（mawk 不支持 split 的第 4 个参数，旧写法会把整行写空）
             local deduped
             deduped=$(printf '%s' "$line" | LC_ALL=C awk '{
-                n = split($0, parts, /\[[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\|[^]]*\]/, seps)
-                if (n <= 2) { print $0; exit }
-                out = parts[1] seps[1]
-                print out
+                pat = "\[[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]\|[^]]*\]"
+                if (match($0, pat)) {
+                    rest = substr($0, RSTART + RLENGTH)
+                    if (rest ~ /\[[0-9][0-9][0-9][0-9]-/) {
+                        print substr($0, 1, RSTART + RLENGTH - 1)
+                        exit
+                    }
+                }
+                print $0
             }')
+            # 安全兜底：去重结果为空或丢了密钥主体时，保留原行
+            if [ -z "$deduped" ] || ! printf '%s' "$deduped" | LC_ALL=C grep -qaE '(ssh-|ecdsa-|sk-)'; then
+                deduped="$line"
+            fi
             if [ "$deduped" != "$line" ]; then
                 printf '%s\n' "$deduped" >> "$tmp_file"
                 changed=1
@@ -1571,9 +1581,17 @@ backfill_legacy_key_tags() {
     done < "$auth_file"
 
     if [ "$changed" -eq 1 ]; then
-        cp "$auth_file" "${auth_file}.bak-$(date +%Y%m%d%H%M%S)"
-        cat "$tmp_file" > "$auth_file"
-        chmod 600 "$auth_file"
+        # 安全兜底：新文件的公钥数少于原文件时放弃写入，绝不把钥匙写没
+        local old_cnt new_cnt
+        old_cnt=$(LC_ALL=C grep -acE '(^|[[:space:]])(ssh-|ecdsa-|sk-)' "$auth_file" 2>/dev/null || echo 0)
+        new_cnt=$(LC_ALL=C grep -acE '(^|[[:space:]])(ssh-|ecdsa-|sk-)' "$tmp_file" 2>/dev/null || echo 0)
+        if [ "$new_cnt" -ge "$old_cnt" ] && [ "$new_cnt" -gt 0 ]; then
+            cp "$auth_file" "${auth_file}.bak-$(date +%Y%m%d%H%M%S)"
+            cat "$tmp_file" > "$auth_file"
+            chmod 600 "$auth_file"
+        else
+            echo -e "${WARN} 补标结果异常（公钥数 ${old_cnt} -> ${new_cnt}），已放弃写入，原文件未动。" >&2
+        fi
     fi
     rm -f "$tmp_file"
 }
