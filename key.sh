@@ -509,7 +509,9 @@ check_dependencies() {
 
 init_ssh_dir() {
     mkdir -p "${HOME}/.ssh"; chmod 700 "${HOME}/.ssh"
-    touch "${HOME}/.ssh/authorized_keys"; chmod 600 "${HOME}/.ssh/authorized_keys"
+    # 只在文件不存在时创建：touch 已有文件会刷新修改时间，毁掉历史存量补标的时间依据
+    [ -f "${HOME}/.ssh/authorized_keys" ] || touch "${HOME}/.ssh/authorized_keys"
+    chmod 600 "${HOME}/.ssh/authorized_keys"
 }
 
 # 追加公钥
