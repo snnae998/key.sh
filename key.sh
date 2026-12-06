@@ -1629,16 +1629,28 @@ manage_keys_menu() {
 
         local key_lines=()
         local key_contents=()
+        local key_states=()
         local line_num=0
 
         if [ -f "$auth_file" ]; then
             while IFS= read -r line || [ -n "$line" ]; do
                 ((line_num++))
-                if [[ -z "$line" || "$line" =~ ^[[:space:]]*# ]]; then
+                if [[ -z "$line" ]]; then
+                    continue
+                fi
+                # #DISABLED# 前缀 = 已暂停的公钥（sshd 会跳过注释行，即时失效）
+                if [[ "$line" =~ ^[[:space:]]*#DISABLED#[[:space:]]*(.*)$ ]]; then
+                    key_lines+=("$line_num")
+                    key_contents+=("${BASH_REMATCH[1]}")
+                    key_states+=("paused")
+                    continue
+                fi
+                if [[ "$line" =~ ^[[:space:]]*# ]]; then
                     continue
                 fi
                 key_lines+=("$line_num")
                 key_contents+=("$line")
+                key_states+=("active")
             done < "$auth_file"
         fi
 
@@ -1649,7 +1661,7 @@ manage_keys_menu() {
             return
         fi
 
-        printf " %-4s | %-19s | %-8s | %-13s | %-10s | %-16s\n" "序号" "      导入时间" "公钥类型" "指纹(短)" "使用者" "    备注来源"
+        printf " %-4s | %-8s | %-19s | %-8s | %-13s | %-10s | %-16s\n" "序号" "状态" "      导入时间" "公钥类型" "指纹(短)" "使用者" "    备注来源"
         echo -e "${CYAN}------------------------------------------------------------${RESET}"
 
         local idx=1
@@ -1673,7 +1685,13 @@ manage_keys_menu() {
             }')
 
             local fp_short; fp_short=$(key_fingerprint_short "$key")
-            printf " ${GREEN}[%2d]${RESET} | ${YELLOW}%19s${RESET} | ${CYAN}%-8s${RESET} | ${CYAN}%-13s${RESET} | ${GREEN}%-10s${RESET} | ${PURPLE}%-16s${RESET}\n" "$idx" "$add_time" "$key_type" "$fp_short" "$key_user" "$key_tag"
+            local state_label
+            if [ "${key_states[$((idx - 1))]}" = "paused" ]; then
+                state_label="${YELLOW}已暂停${RESET}"
+            else
+                state_label="${GREEN}启用中${RESET}"
+            fi
+            printf " ${GREEN}[%2d]${RESET} | %b | ${YELLOW}%19s${RESET} | ${CYAN}%-8s${RESET} | ${CYAN}%-13s${RESET} | ${GREEN}%-10s${RESET} | ${PURPLE}%-16s${RESET}\n" "$idx" "$state_label" "$add_time" "$key_type" "$fp_short" "$key_user" "$key_tag"
             ((idx++))
         done
 
@@ -1682,9 +1700,10 @@ manage_keys_menu() {
         echo -e " ${GREEN}[2]${RESET} 修改公钥的导入时间（历史存量校正）"
         echo -e " ${GREEN}[3]${RESET} 设置公钥的使用者（自定义名称）"
         echo -e " ${RED}[4]${RESET} 清空全部公钥"
+        echo -e " ${YELLOW}[5]${RESET} 暂停 / 恢复指定公钥"
         echo -e " ${GREEN}[0]${RESET} 返回上级菜单"
         echo -e "${CYAN}============================================================${RESET}"
-        if ! read -rp "请选择操作 [0-4]: " key_action; then
+        if ! read -rp "请选择操作 [0-5]: " key_action; then
             echo; return
         fi
 
@@ -1696,7 +1715,7 @@ manage_keys_menu() {
             key_action=2; legacy_idx="${BASH_REMATCH[1]}"
         elif [ "$key_action" == "all" ]; then
             key_action=4
-        elif [[ "$key_action" =~ ^[0-9]+$ ]] && [ "$key_action" -ge 5 ] && [ "$key_action" -le "${#key_contents[@]}" ]; then
+        elif [[ "$key_action" =~ ^[0-9]+$ ]] && [ "$key_action" -ge 6 ] && [ "$key_action" -le "${#key_contents[@]}" ]; then
             legacy_idx="$key_action"; key_action=1
         fi
 
@@ -1704,7 +1723,7 @@ manage_keys_menu() {
         0)
             return
             ;;
-        1|2|3)
+        1|2|3|5)
             # 第二步：选择公钥序号
             local pick_idx=""
             if [ -n "$legacy_idx" ]; then
@@ -1714,6 +1733,7 @@ manage_keys_menu() {
                     1) read -rp "请输入要删除的公钥序号（1-${#key_contents[@]}，0 取消）: " pick_idx ;;
                     2) read -rp "请输入要修改时间的公钥序号（1-${#key_contents[@]}，0 取消）: " pick_idx ;;
                     3) read -rp "请输入要设置使用者的公钥序号（1-${#key_contents[@]}，0 取消）: " pick_idx ;;
+                    5) read -rp "请输入要暂停/恢复的公钥序号（1-${#key_contents[@]}，0 取消）: " pick_idx ;;
                 esac
             fi
             if [[ ! "$pick_idx" =~ ^[0-9]+$ ]] || [ "$pick_idx" -lt 1 ] || [ "$pick_idx" -gt "${#key_contents[@]}" ]; then
@@ -1755,6 +1775,48 @@ manage_keys_menu() {
                 echo -e "${INFO} ${GREEN}序号 [${pick_idx}] 的公钥已成功删除！${RESET}"
                 sleep 1
                 continue
+            elif [ "$key_action" -eq 5 ]; then
+                # 暂停 / 恢复：行首加/去 #DISABLED# 前缀，sshd 即时生效
+                if [ "${key_states[$p_idx]}" = "active" ]; then
+                    local active_count=0
+                    local st
+                    for st in "${key_states[@]}"; do
+                        [ "$st" = "active" ] && active_count=$((active_count + 1))
+                    done
+                    echo -e "将要暂停：序号 [${pick_idx}] 指纹 ${p_fp} 使用者 ${p_user} 来源 ${p_tag}（暂停后该钥匙立即不能登录，可随时恢复）"
+                    local pwd_state3; pwd_state3=$(get_sshd_config_val "PasswordAuthentication" "yes")
+                    if [ "$active_count" -le 1 ]; then
+                        echo -e "${RED}${BOLD}[危险] 这是最后一把启用中的公钥！${RESET}"
+                        if [[ "${pwd_state3,,}" == "no" ]]; then
+                            echo -e "${RED}${BOLD}密码登录已禁用，暂停后断开连接将无法再次登录此 VPS！${RESET}"
+                        fi
+                    fi
+                    read -rp "确认暂停这把公钥吗？(y/N): " confirm_pause
+                    if [[ ! "$confirm_pause" =~ ^[Yy]$ ]]; then
+                        echo -e "${INFO} 已取消暂停。"
+                        sleep 1
+                        continue
+                    fi
+                    cp "$auth_file" "${auth_file}.bak-$(date +%Y%m%d%H%M%S)"
+                    replace_auth_line "$p_line_num" "#DISABLED# ${key_contents[$p_idx]}" "$auth_file"
+                    if sed -n "${p_line_num}p" "$auth_file" | grep -q '^#DISABLED# '; then
+                        echo -e "${INFO} ${YELLOW}序号 [${pick_idx}] 的公钥已暂停！${RESET}"
+                    else
+                        echo -e "${ERROR} 写入失败，文件未更新，请检查 authorized_keys 权限。"
+                    fi
+                    sleep 1
+                    continue
+                else
+                    cp "$auth_file" "${auth_file}.bak-$(date +%Y%m%d%H%M%S)"
+                    replace_auth_line "$p_line_num" "${key_contents[$p_idx]}" "$auth_file"
+                    if sed -n "${p_line_num}p" "$auth_file" | grep -q '^#DISABLED# '; then
+                        echo -e "${ERROR} 写入失败，文件未更新，请检查 authorized_keys 权限。"
+                    else
+                        echo -e "${INFO} ${GREEN}序号 [${pick_idx}] 的公钥已恢复启用！${RESET}"
+                    fi
+                    sleep 1
+                    continue
+                fi
             elif [ "$key_action" -eq 2 ]; then
                 # 修改导入时间
                 echo -e "正在校正序号 [${pick_idx}]（指纹 ${p_fp}，当前时间 ${p_time}）的导入时间"
@@ -1777,8 +1839,10 @@ manage_keys_menu() {
                 [ -n "$old_user" ] && old_tag="${old_tag}|${old_user}"
                 local stripped
                 stripped=$(printf '%s' "${key_contents[$p_idx]}" | sed -E 's/[[:space:]]*\[[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\|[^]]+\][[:space:]]*$//')
+                local p_prefix=""
+                [ "${key_states[$p_idx]}" = "paused" ] && p_prefix="#DISABLED# "
                 cp "$auth_file" "${auth_file}.bak-$(date +%Y%m%d%H%M%S)"
-                replace_auth_line "$p_line_num" "${stripped} [${new_time}|${old_tag}]" "$auth_file"
+                replace_auth_line "$p_line_num" "${p_prefix}${stripped} [${new_time}|${old_tag}]" "$auth_file"
                 if grep -qF "[${new_time}|${old_tag}]" "$auth_file"; then
                     echo -e "${INFO} ${GREEN}导入时间已校正为 ${new_time}！${RESET}"
                 else
@@ -1807,8 +1871,10 @@ manage_keys_menu() {
                 fi
                 local u_stripped
                 u_stripped=$(printf '%s' "${key_contents[$p_idx]}" | sed -E 's/[[:space:]]*\[[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\|[^]]+\][[:space:]]*$//')
+                local p_prefix2=""
+                [ "${key_states[$p_idx]}" = "paused" ] && p_prefix2="#DISABLED# "
                 cp "$auth_file" "${auth_file}.bak-$(date +%Y%m%d%H%M%S)"
-                replace_auth_line "$p_line_num" "${u_stripped} [${u_time}|${u_tag}|${new_user}]" "$auth_file"
+                replace_auth_line "$p_line_num" "${p_prefix2}${u_stripped} [${u_time}|${u_tag}|${new_user}]" "$auth_file"
                 if grep -qF "[${u_time}|${u_tag}|${new_user}]" "$auth_file"; then
                     echo -e "${INFO} ${GREEN}使用者已设置为「${new_user}」！${RESET}"
                 else
